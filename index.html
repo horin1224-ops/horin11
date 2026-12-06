@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>아파트 쌓기 · Seoul Tower Stack</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#0b1030;font-family:-apple-system,"Apple SD Gothic Neo","Malgun Gothic",Pretendard,sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none;touch-action:manipulation}
+body{display:flex;justify-content:center;align-items:center}
+#wrap{position:relative;width:min(100vw,460px);height:min(100vh,860px);overflow:hidden;border-radius:0;box-shadow:0 30px 80px rgba(0,0,0,.6);cursor:pointer}
+@media(min-width:500px){#wrap{border-radius:24px}}
+canvas{display:block;width:100%;height:100%}
+#hud{position:absolute;top:22px;left:0;right:0;text-align:center;color:#fff;pointer-events:none;text-shadow:0 4px 18px rgba(0,0,0,.35)}
+#score{font-size:72px;font-weight:900;letter-spacing:-3px;line-height:1;transition:transform .15s}
+#score.pop{transform:scale(1.25)}
+#lbl{font-size:14px;font-weight:700;opacity:.85;letter-spacing:2px}
+#best{position:absolute;top:0;right:18px;font-size:12px;font-weight:700;background:rgba(0,0,0,.25);padding:6px 12px;border-radius:20px;backdrop-filter:blur(6px)}
+.panel{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;color:#fff;padding:30px;background:radial-gradient(ellipse at center,rgba(11,16,48,.55),rgba(11,16,48,.85));backdrop-filter:blur(3px);transition:opacity .4s}
+.panel.hidden{opacity:0;pointer-events:none}
+.panel h1{font-size:44px;font-weight:900;letter-spacing:-2px;line-height:1.1}
+.panel h1 span{background:linear-gradient(90deg,#ffd36e,#ff7a8a,#9b8cff);-webkit-background-clip:text;background-clip:text;color:transparent}
+.panel p{margin-top:12px;opacity:.8;font-size:15px;line-height:1.6}
+.tap{margin-top:34px;font-size:15px;font-weight:800;padding:14px 30px;border-radius:40px;background:linear-gradient(90deg,#ff7a8a,#9b8cff);box-shadow:0 10px 30px rgba(155,140,255,.5);animation:breathe 1.4s ease-in-out infinite}
+@keyframes breathe{50%{transform:scale(1.07)}}
+.big{font-size:84px;font-weight:900;letter-spacing:-4px;line-height:1;margin-top:10px}
+.rank{margin-top:10px;font-size:20px;font-weight:800}
+.stats{display:flex;gap:10px;margin-top:20px}
+.stats div{background:rgba(255,255,255,.08);border-radius:14px;padding:10px 16px;font-size:12px;opacity:.9}
+.stats b{display:block;font-size:20px}
+.new{display:inline-block;margin-top:8px;font-size:12px;font-weight:800;color:#1a1a1a;background:#ffd36e;padding:4px 12px;border-radius:20px}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c"></canvas>
+  <div id="hud"><div id="best">BEST 0층</div><div id="score">0</div><div id="lbl">FLOORS</div></div>
+
+  <div id="start" class="panel">
+    <div style="font-size:54px">🏗️</div>
+    <h1>아파트<br><span>쌓기</span></h1>
+    <p>움직이는 층이 아래층과 겹칠 때<br><b>탭</b> 또는 <b>스페이스바</b>로 떨어뜨리세요.<br>겹치지 않은 부분은 잘려 나갑니다.</p>
+    <p style="font-size:13px">✨ 정확히 맞추면 PERFECT · 3연속이면 층이 넓어져요</p>
+    <div class="tap">탭해서 착공하기</div>
+  </div>
+
+  <div id="over" class="panel hidden">
+    <div style="font-size:15px;font-weight:700;opacity:.8;letter-spacing:2px">준공 완료</div>
+    <div class="big" id="final">0</div>
+    <div class="rank" id="rank"></div>
+    <div id="newBest"></div>
+    <div class="stats">
+      <div>PERFECT<b id="pf">0</b></div>
+      <div>최대 콤보<b id="mc">0</b></div>
+      <div>최고 기록<b id="bs">0</b></div>
+    </div>
+    <div class="tap">탭해서 재건축하기</div>
+  </div>
+</div>
+
+<script>
+const wrap=document.getElementById('wrap'),cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const $=id=>document.getElementById(id);
+let W,H,dpr,BH=30,baseY;
+let state='ready',blocks=[],cur=null,debris=[],parts=[],texts=[],stars=[],skyline=[];
+let score=0,combo=0,maxCombo=0,perfects=0,cam=0,shake=0,overAt=0,last=performance.now();
+let best=0;try{best=+localStorage.getItem('aptStackBest')||0}catch(e){}
+
+function resize(){
+  dpr=Math.min(2,devicePixelRatio||1);W=wrap.clientWidth;H=wrap.clientHeight;
+  cv.width=W*dpr;cv.height=H*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);baseY=H-80;
+  stars=Array.from({length:70},()=>({x:Math.random()*W,y:Math.random()*H*.7,r:Math.random()*1.4+.3,p:Math.random()*6}));
+  skyline=[];let x=-10;while(x<W+10){const w=24+Math.random()*44,h=40+Math.random()*120;skyline.push({x,w,h});x+=w+2}
+}
+addEventListener('resize',resize);resize();
+
+let ac;
+function beep(f,d=.09,type='triangle',v=.12){try{ac=ac||new(window.AudioContext||window.webkitAudioContext)();
+  const o=ac.createOscillator(),g=ac.createGain();o.type=type;o.frequency.value=f;
+  g.gain.setValueAtTime(v,ac.currentTime);g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+d);
+  o.connect(g).connect(ac.destination);o.start();o.stop(ac.currentTime+d)}catch(e){}}
+
+function reset(){
+  const bw=W*.55;blocks=[{x:(W-bw)/2,w:bw}];
+  debris=[];parts=[];texts=[];score=0;combo=0;maxCombo=0;perfects=0;cam=0;shake=0;
+  $('score').textContent=0;$('best').textContent='BEST '+best+'층';spawn();
+}
+function spawn(){
+  const top=blocks[blocks.length-1],dir=blocks.length%2?1:-1;
+  cur={x:dir>0?-top.w*.6:W-top.w*.4,w:top.w,dir};
+}
+const speed=()=>Math.min(2.6+score*.11,7.5);
+
+function drop(){
+  const i=blocks.length,prev=blocks[i-1];
+  const L=Math.max(cur.x,prev.x),R=Math.min(cur.x+cur.w,prev.x+prev.w),ov=R-L;
+  if(ov<=0){
+    debris.push({x:cur.x,w:cur.w,wy:(i+1)*BH,vy:0,vx:cur.dir*2,rot:0,vr:cur.dir*.04,fl:i});
+    cur=null;gameOver();return;
+  }
+  let nx=L,nw=ov;
+  if(Math.abs(cur.x-prev.x)<5){
+    nx=prev.x;nw=prev.w;combo++;perfects++;maxCombo=Math.max(maxCombo,combo);
+    if(combo>=3){const g=Math.min(10,W*.55-nw);nw+=g;nx-=g/2}
+    texts.push({t:combo>1?`PERFECT ×${combo}`:'PERFECT!',x:nx+nw/2,wy:(i+1)*BH+20,life:1});
+    for(let k=0;k<22;k++)parts.push({x:nx+Math.random()*nw,wy:(i+1)*BH,vx:(Math.random()-.5)*5,vy:Math.random()*5+2,life:1,h:Math.random()*60+30});
+    beep(520+combo*90,.15,'sine',.16);
+  }else{
+    combo=0;
+    if(cur.x<prev.x) debris.push({x:cur.x,w:prev.x-cur.x,wy:(i+1)*BH,vy:0,vx:-1.6,rot:0,vr:-.05,fl:i});
+    else debris.push({x:R,w:cur.x+cur.w-R,wy:(i+1)*BH,vy:0,vx:1.6,rot:0,vr:.05,fl:i});
+    beep(300+Math.min(score,40)*8,.08);
+  }
+  blocks.push({x:nx,w:nw});score++;
+  const s=$('score');s.textContent=score;s.classList.add('pop');setTimeout(()=>s.classList.remove('pop'),120);
+  spawn();
+}
+function rankOf(n){
+  if(n<5)return'🏚️ 가건물 수준';if(n<10)return'🏠 다세대 빌라';if(n<20)return'🏢 아파트 단지';
+  if(n<35)return'🏙️ 주상복합';if(n<55)return'🌆 초고층 랜드마크';return'🗼 롯데월드타워급!';
+}
+function gameOver(){
+  state='over';shake=14;overAt=performance.now();beep(160,.4,'sawtooth',.1);
+  const nb=score>best;if(nb){best=score;try{localStorage.setItem('aptStackBest',best)}catch(e){}}
+  $('final').textContent=score+'층';$('rank').textContent=rankOf(score);
+  $('newBest').innerHTML=nb&&score>0?'<span class="new">🎉 신기록!</span>':'';
+  $('pf').textContent=perfects;$('mc').textContent=maxCombo;$('bs').textContent=best+'층';
+  $('best').textContent='BEST '+best+'층';
+  setTimeout(()=>$('over').classList.remove('hidden'),700);
+}
+function act(){
+  if(state==='ready'){$('start').classList.add('hidden');reset();state='play';beep(440)}
+  else if(state==='play'&&cur)drop();
+  else if(state==='over'&&performance.now()-overAt>900){$('over').classList.add('hidden');reset();state='play';beep(440)}
+}
+wrap.addEventListener('pointerdown',e=>{e.preventDefault();act()});
+addEventListener('keydown',e=>{if(e.code==='Space'||e.code==='Enter'){e.preventDefault();if(!e.repeat)act()}});
+
+const lerp=(a,b,t)=>a+(b-a)*t;
+const mix=(c1,c2,t)=>c1.map((v,i)=>Math.round(lerp(v,c2[i],t)));
+function tri(a,b,c,t){return t<.5?mix(a,b,t*2):mix(b,c,(t-.5)*2)}
+const rgb=c=>`rgb(${c[0]},${c[1]},${c[2]})`;
+const hash=(a,b)=>{const s=Math.sin(a*127.1+b*311.7)*43758.5453;return s-Math.floor(s)};
+const sy=wy=>baseY-wy+cam;
+
+function drawBlock(x,y,w,i,night){
+  const hue=(205+i*9)%360;
+  ctx.fillStyle=i===0?'#3b4466':`hsl(${hue},62%,${lerp(62,48,night)}%)`;ctx.fillRect(x,y,w,BH);
+  ctx.fillStyle='rgba(255,255,255,.22)';ctx.fillRect(x,y,w,3);
+  ctx.fillStyle='rgba(0,0,0,.18)';ctx.fillRect(x,y+BH-3,w,3);
+  for(let gx=Math.ceil((x+4)/12)*12;gx<x+w-8;gx+=12){
+    const lit=hash(i,gx)>.4;
+    if(night>.35&&lit){ctx.fillStyle=`rgba(255,214,120,${.55+night*.4})`;ctx.shadowColor='#ffd36e';ctx.shadowBlur=6}
+    else{ctx.fillStyle=`rgba(255,255,255,${lit?.35:.15})`;ctx.shadowBlur=0}
+    ctx.fillRect(gx,y+9,6,12);
+  }
+  ctx.shadowBlur=0;
+}
+
+function draw(t){
+  const night=Math.min(1,score/45);
+  ctx.save();
+  if(shake>0)ctx.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);
+  const g=ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,rgb(tri([96,175,255],[120,90,190],[8,12,38],night)));
+  g.addColorStop(1,rgb(tri([200,235,255],[255,150,120],[30,30,80],night)));
+  ctx.fillStyle=g;ctx.fillRect(-20,-20,W+40,H+40);
+  if(night>.4)stars.forEach(s=>{ctx.globalAlpha=(night-.4)*1.6*(.5+.5*Math.sin(t/500+s.p));ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(s.x,s.y,s.r,0,7);ctx.fill()});
+  ctx.globalAlpha=1;
+  ctx.fillStyle=rgb(tri([140,180,220],[150,100,160],[22,26,60],night));
+  const sk=baseY+cam*.35;skyline.forEach(b=>ctx.fillRect(b.x,sk-b.h,b.w,b.h+400));
+  ctx.fillStyle=rgb(tri([90,170,110],[70,110,90],[20,40,40],night));ctx.fillRect(-20,baseY+cam,W+40,H);
+  ctx.fillStyle='rgba(0,0,0,.15)';ctx.fillRect(-20,baseY+cam,W+40,6);
+  blocks.forEach((b,i)=>{const y=sy((i+1)*BH);if(y<H+BH&&y>-BH)drawBlock(b.x,y,b.w,i,night)});
+  if(cur&&state==='play'){
+    const i=blocks.length,y=sy((i+1)*BH);
+    ctx.globalAlpha=.6;ctx.setLineDash([4,5]);ctx.strokeStyle='#fff';
+    const p=blocks[i-1];ctx.strokeRect(p.x+.5,y+.5,p.w-1,BH-1);ctx.setLineDash([]);ctx.globalAlpha=1;
+    drawBlock(cur.x,y,cur.w,i,night);
+  }
+  debris.forEach(d=>{ctx.save();const y=sy(d.wy);ctx.translate(d.x+d.w/2,y+BH/2);ctx.rotate(d.rot);
+    ctx.globalAlpha=.9;drawBlock(-d.w/2,-BH/2,d.w,d.fl,night);ctx.restore()});
+  parts.forEach(p=>{ctx.globalAlpha=p.life;ctx.fillStyle=`hsl(${p.h},100%,70%)`;ctx.fillRect(p.x,sy(p.wy),4,4)});
+  texts.forEach(x=>{ctx.globalAlpha=x.life;ctx.font='900 22px sans-serif';ctx.textAlign='center';
+    ctx.fillStyle='#fff';ctx.shadowColor='#ff7a8a';ctx.shadowBlur=14;ctx.fillText(x.t,x.x,sy(x.wy));ctx.shadowBlur=0});
+  ctx.globalAlpha=1;ctx.restore();
+}
+
+function update(dt){
+  const f=Math.min(dt/16.67,3);
+  if(state==='play'&&cur){
+    cur.x+=cur.dir*speed()*f;
+    const minX=-cur.w*.6,maxX=W-cur.w*.4;
+    if(cur.x>maxX){cur.x=maxX;cur.dir=-1}if(cur.x<minX){cur.x=minX;cur.dir=1}
+  }
+  const camT=Math.max(0,(blocks.length+1)*BH-H*.5);cam+=(camT-cam)*.08*f;
+  debris.forEach(d=>{d.vy+=.45*f;d.wy-=d.vy*f;d.x+=d.vx*f;d.rot+=d.vr*f});
+  debris=debris.filter(d=>sy(d.wy)<H+150);
+  parts.forEach(p=>{p.x+=p.vx*f;p.wy+=p.vy*f;p.vy-=.25*f;p.life-=.025*f});parts=parts.filter(p=>p.life>0);
+  texts.forEach(x=>{x.wy+=.8*f;x.life-=.018*f});texts=texts.filter(x=>x.life>0);
+  shake*=Math.pow(.88,f);if(shake<.3)shake=0;
+}
+
+function loop(now){const dt=now-last;last=now;update(dt);draw(now);requestAnimationFrame(loop)}
+reset();state='ready';cur.x=-999;
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
